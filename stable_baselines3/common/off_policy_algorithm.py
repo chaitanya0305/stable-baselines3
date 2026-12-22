@@ -308,6 +308,11 @@ class OffPolicyAlgorithm(BaseAlgorithm):
             pos = (replay_buffer.pos - 1) % replay_buffer.buffer_size
             replay_buffer.dones[pos] = True
 
+        # The env is reset in `super()._setup_learn()` in that case,
+        # so the last stored trajectory is cut and must not be continued by n-step returns
+        if isinstance(replay_buffer, NStepReplayBuffer) and (reset_num_timesteps or self._last_obs is None):
+            replay_buffer.truncate_last_trajectory()
+
         assert self.env is not None, "You must set the environment before calling _setup_learn()"
         # Vectorize action noise if needed
         if (

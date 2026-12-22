@@ -11,6 +11,7 @@
 - Added official support for Python 3.14
 
 ### Bug Fixes:
+- Fixed `NStepReplayBuffer` computing n-step returns across the env reset done by `learn()` (with `reset_num_timesteps=True` or after loading a model), the last stored trajectory is now truncated (@chaitanya0305)
 
 ### [SB3-Contrib]
 

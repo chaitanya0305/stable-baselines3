@@ -221,3 +221,104 @@ def test_match_normal_buffer():
     assert batch1.dones.item() == 0.0
 
     np.testing.assert_allclose(batch1.rewards.numpy(), batch2.rewards.numpy(), rtol=1e-6)
+
+
+class EpisodeCounterEnv(gym.Env):
+    """
+    Episodes never end on their own.
+    The observation is (episode index, step in episode), the reward is the episode index.
+    """
+
+    observation_space = gym.spaces.Box(0, 1000, (2,), np.float32)
+    action_space = gym.spaces.Discrete(2)
+
+    def __init__(self):
+        self.n_resets, self.t = 0, 0
+
+    def reset(self, seed=None, options=None):
+        super().reset(seed=seed)
+        self.n_resets += 1
+        self.t = 0
+        return np.array([self.n_resets, self.t], dtype=np.float32), {}
+
+    def step(self, action):
+        self.t += 1
+        return np.array([self.n_resets, self.t], dtype=np.float32), float(self.n_resets), False, False, {}
+
+
+def check_last_transition_truncated(replay_buffer, last_idx, gamma):
+    # The n-step return of the last transition of the first episode
+    # must not include rewards or the next observation of the episode collected after the reset
+    batch = replay_buffer._get_samples(np.array([last_idx]))
+    np.testing.assert_allclose(batch.observations.numpy(), [[1, last_idx]])
+    np.testing.assert_allclose(batch.next_observations.numpy(), [[1, last_idx + 1]])
+    np.testing.assert_allclose(batch.rewards.item(), 1.0)
+    np.testing.assert_allclose(batch.discounts.item(), gamma)
+    assert batch.dones.item() == 0.0
+
+    # One step earlier: two rewards from the first episode, then stop
+    batch = replay_buffer._get_samples(np.array([last_idx - 1]))
+    np.testing.assert_allclose(batch.next_observations.numpy(), [[1, last_idx + 1]])
+    np.testing.assert_allclose(batch.rewards.item(), 1.0 + gamma)
+    np.testing.assert_allclose(batch.discounts.item(), gamma**2)
+
+
+def test_nstep_no_crossing_after_env_reset_in_learn():
+    gamma = 0.5
+    model = DQN(
+        "MlpPolicy",
+        EpisodeCounterEnv(),
+        n_steps=3,
+        gamma=gamma,
+        train_freq=1,
+        learning_starts=1000,
+        buffer_size=100,
+    )
+    model.learn(10)
+    # reset_num_timesteps=True (default) resets the env: a new episode starts
+    model.learn(10)
+    assert model.replay_buffer.pos == 20
+    check_last_transition_truncated(model.replay_buffer, last_idx=9, gamma=gamma)
+
+
+def test_nstep_no_crossing_after_loading_replay_buffer(tmp_path):
+    gamma = 0.5
+    model = DQN(
+        "MlpPolicy",
+        EpisodeCounterEnv(),
+        n_steps=3,
+        gamma=gamma,
+        train_freq=1,
+        learning_starts=1000,
+        buffer_size=100,
+    )
+    model.learn(10)
+    model.save(tmp_path / "model.zip")
+    model.save_replay_buffer(tmp_path / "replay_buffer.pkl")
+
+    model = DQN.load(tmp_path / "model.zip", env=EpisodeCounterEnv())
+    model.load_replay_buffer(tmp_path / "replay_buffer.pkl")
+    # The loaded model has no last observation, so the env is reset
+    model.learn(10, reset_num_timesteps=False)
+    assert model.replay_buffer.pos == 20
+    check_last_transition_truncated(model.replay_buffer, last_idx=9, gamma=gamma)
+
+
+def test_nstep_continue_learning_without_reset():
+    # When the env is not reset, the trajectory continues and must not be truncated
+    gamma = 0.5
+    model = DQN(
+        "MlpPolicy",
+        EpisodeCounterEnv(),
+        n_steps=3,
+        gamma=gamma,
+        train_freq=1,
+        learning_starts=1000,
+        buffer_size=100,
+    )
+    model.learn(10)
+    model.learn(10, reset_num_timesteps=False)
+    batch = model.replay_buffer._get_samples(np.array([9]))
+    np.testing.assert_allclose(batch.next_observations.numpy(), [[1, 12]])
+    np.testing.assert_allclose(batch.rewards.item(), 1.0 + gamma + gamma**2)
+    np.testing.assert_allclose(batch.discounts.item(), gamma**3)

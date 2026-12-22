@@ -883,6 +883,20 @@ class NStepReplayBuffer(ReplayBuffer):
         if self.optimize_memory_usage:
             raise NotImplementedError("NStepReplayBuffer doesn't support optimize_memory_usage=True")
 
+    def truncate_last_trajectory(self) -> None:
+        """
+        Mark the last stored transition of each env as truncated (unless the episode already ended there).
+
+        This must be called when the environment is reset in the middle of an episode
+        (for instance when calling ``learn()`` with ``reset_num_timesteps=True``),
+        otherwise the n-step returns of the last transitions would include the rewards
+        and the next observation of the trajectory collected after the reset.
+        """
+        if not self.full and self.pos == 0:
+            return
+        last_index = (self.pos - 1) % self.buffer_size
+        self.timeouts[last_index] = np.logical_or(self.timeouts[last_index], np.logical_not(self.dones[last_index]))
+
     def _get_samples(self, batch_inds: np.ndarray, env: VecNormalize | None = None) -> ReplayBufferSamples:
         """
         Sample a batch of transitions and compute n-step returns.
